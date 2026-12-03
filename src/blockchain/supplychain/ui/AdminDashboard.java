@@ -1,6 +1,7 @@
 package blockchain.supplychain.ui;
 
 import blockchain.supplychain.blockchain.ValidationReport;
+import blockchain.supplychain.config.AppConfig;
 import blockchain.supplychain.dao.ReportDAO;
 import blockchain.supplychain.model.Admin;
 import blockchain.supplychain.model.DashboardStats;
@@ -15,6 +16,8 @@ import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -25,13 +28,6 @@ import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.SwingUtilities;
 
-/**
- * Admin home screen.
- *
- * MULTITHREADING: a ScheduledExecutorService ("ledger-auditor" thread)
- * re-validates the whole blockchain every 30 seconds in the background and
- * updates the status banner, so tampering is noticed automatically.
- */
 public class AdminDashboard extends BaseFrame {
 
     private static final int AUDIT_SECONDS = 30;
@@ -72,18 +68,20 @@ public class AdminDashboard extends BaseFrame {
         breakdown.setForeground(UITheme.MUTED);
         breakdown.setFont(UITheme.font(Font.PLAIN, 13));
 
-        JButton[] buttons = {
-            action("Manage Participants", UITheme.PRIMARY_LIGHT, () -> new ManageParticipantsFrame(this::refresh).setVisible(true)),
-            action("Blockchain Explorer", UITheme.PRIMARY, () -> new BlockchainExplorerFrame().setVisible(true)),
-            action("All Products", UITheme.ACCENT, () -> new AllProductsFrame().setVisible(true)),
-            action("Track / Verify Product", UITheme.PURPLE, () -> new TrackProductFrame(null).setVisible(true)),
-            action("Tamper Simulator", UITheme.DANGER, () -> new TamperSimulatorFrame(this::runAudit).setVisible(true)),
-            action("Audit Ledger Now", UITheme.SUCCESS, this::runAudit),
-            action("Change Password", UITheme.MUTED, () -> new ChangePasswordFrame(admin).setVisible(true)),
-            action("Logout", UITheme.DANGER, this::logout)
-        };
-        for (int i = 0; i < buttons.length; i++) {
-            addButton(buttons[i], 30 + (i % 4) * 215, 250 + (i / 4) * 85, 200, 68);
+        List<JButton> buttons = new ArrayList<>();
+        buttons.add(action("Manage Participants", UITheme.PRIMARY_LIGHT, () -> new ManageParticipantsFrame(this::refresh).setVisible(true)));
+        buttons.add(action("Blockchain Explorer", UITheme.PRIMARY, () -> new BlockchainExplorerFrame().setVisible(true)));
+        buttons.add(action("All Products", UITheme.ACCENT, () -> new AllProductsFrame().setVisible(true)));
+        buttons.add(action("Track / Verify Product", UITheme.PURPLE, () -> new TrackProductFrame(null).setVisible(true)));
+        if (AppConfig.isTamperSimulatorEnabled()) {
+            buttons.add(action("Tamper Simulator (DEV)", UITheme.DANGER, this::openDevTamperSimulator));
+        }
+        buttons.add(action("Audit Ledger Now", UITheme.SUCCESS, this::runAudit));
+        buttons.add(action("Change Password", UITheme.MUTED, () -> new ChangePasswordFrame(admin).setVisible(true)));
+        buttons.add(action("Logout", UITheme.DANGER, this::logout));
+
+        for (int i = 0; i < buttons.size(); i++) {
+            addButton(buttons.get(i), 30 + (i % 4) * 215, 250 + (i / 4) * 85, 200, 68);
         }
         JLabel info = addLabel("The ledger is re-validated automatically every " + AUDIT_SECONDS
                 + " seconds on a background thread (ScheduledExecutorService).", 30, 425, 855, 22);
@@ -97,6 +95,16 @@ public class AdminDashboard extends BaseFrame {
         });
         auditor.scheduleAtFixedRate(this::auditInBackground, 0, AUDIT_SECONDS, TimeUnit.SECONDS);
         refresh();
+    }
+
+    private void openDevTamperSimulator() {
+        try {
+            Class<?> clazz = Class.forName("blockchain.supplychain.ui.TamperSimulatorFrame");
+            JFrame frame = (JFrame) clazz.getConstructor(Runnable.class).newInstance((Runnable) this::runAudit);
+            frame.setVisible(true);
+        } catch (ReflectiveOperationException e) {
+            MessageUtil.error(this, "Tamper Simulator is excluded from production builds.");
+        }
     }
 
     private JButton action(String text, Color color, Runnable onClick) {
@@ -121,7 +129,6 @@ public class AdminDashboard extends BaseFrame {
         return value;
     }
 
-    /** Statistics are loaded on a background thread (SwingWorker). */
     public void refresh() {
         BackgroundTask.run(this, () -> new ReportDAO().getStats(), (DashboardStats s) -> {
             participantsValue.setText(String.valueOf(s.getParticipants()));
@@ -136,13 +143,11 @@ public class AdminDashboard extends BaseFrame {
         });
     }
 
-    /** Runs on the "ledger-auditor" thread - must NOT touch Swing directly. */
     private void auditInBackground() {
         try {
             ValidationReport r = new BlockchainService().validateChain();
             SwingUtilities.invokeLater(() -> showAudit(r));
         } catch (Exception e) {
-            // an uncaught exception would silently stop the scheduled task, so catch everything
             SwingUtilities.invokeLater(() -> {
                 ledgerBanner.setBackground(UITheme.MUTED);
                 ledgerTitle.setForeground(Color.WHITE);
@@ -173,7 +178,6 @@ public class AdminDashboard extends BaseFrame {
         }
     }
 
-    /** Stop the background auditor thread when the window closes. */
     @Override
     public void dispose() {
         auditor.shutdownNow();

@@ -3,6 +3,7 @@ package blockchain.supplychain.dao;
 import blockchain.supplychain.blockchain.Block;
 import blockchain.supplychain.db.DBConnection;
 import blockchain.supplychain.exception.DatabaseException;
+import blockchain.supplychain.exception.DatabaseExceptionMapper;
 import blockchain.supplychain.model.SupplyChainTransaction;
 import blockchain.supplychain.model.TransactionType;
 import java.sql.Connection;
@@ -14,24 +15,17 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 
-/**
- * The blockchain ledger (blocks table) and its tip pointer (chain_state table).
- *
- * update() is NOT overridden: blocks are append-only. The default update()
- * from GenericDAO throws an exception, so normal code can never edit a block.
- */
 public class BlockDAO implements GenericDAO<Block, Integer> {
 
     private static final String SELECT = "SELECT * FROM blocks";
     private static final String INSERT =
             "INSERT INTO blocks (block_index, timestamp_ms, previous_hash, hash, nonce, difficulty, product_id, "
-            + "txn_type, from_id, from_party, to_id, to_party, location, remarks) "
-            + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+            + "txn_type, from_id, from_party, to_id, to_party, location, remarks, signer_public_key, signature) "
+            + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
     private static final String LOCK_TIP = "SELECT last_index, last_hash FROM chain_state WHERE id = 1 FOR UPDATE";
     private static final String UPDATE_TIP = "UPDATE chain_state SET last_index = ?, last_hash = ? WHERE id = 1";
     private static final String COUNT = "SELECT COUNT(*) FROM blocks";
 
-    /** The last block's index and hash. */
     public static final class ChainTip {
         public final int lastIndex;
         public final String lastHash;
@@ -44,16 +38,11 @@ public class BlockDAO implements GenericDAO<Block, Integer> {
 
     private final DBConnection db = DBConnection.getInstance();
 
-    /**
-     * Locks the single chain_state row. While one transaction holds this lock,
-     * every other transaction that wants to add a block must WAIT - so two
-     * blocks can never get the same index (no "fork" of the chain).
-     */
     public ChainTip lockTip(Connection con) throws SQLException {
         try (PreparedStatement ps = con.prepareStatement(LOCK_TIP);
              ResultSet rs = ps.executeQuery()) {
             if (!rs.next()) {
-                throw new SQLException("chain_state row is missing. Run the schema script again.");
+                throw new SQLException("chain_state row is missing. Run sql/01_schema.sql.");
             }
             return new ChainTip(rs.getInt(1), rs.getString(2));
         }
@@ -84,6 +73,8 @@ public class BlockDAO implements GenericDAO<Block, Integer> {
             ps.setString(12, t.getToParty());
             ps.setString(13, t.getLocation());
             ps.setString(14, t.getRemarks());
+            ps.setString(15, t.getSignerPublicKey());
+            ps.setString(16, t.getSignature());
             ps.executeUpdate();
         }
     }
@@ -93,7 +84,7 @@ public class BlockDAO implements GenericDAO<Block, Integer> {
         try (Connection con = db.getConnection()) {
             return findById(con, index);
         } catch (SQLException e) {
-            throw new DatabaseException("Could not load block: " + e.getMessage(), e);
+            throw DatabaseExceptionMapper.translate("BlockDAO.findById", e);
         }
     }
 
@@ -111,11 +102,10 @@ public class BlockDAO implements GenericDAO<Block, Integer> {
         try (Connection con = db.getConnection()) {
             return findAll(con);
         } catch (SQLException e) {
-            throw new DatabaseException("Could not load the blockchain: " + e.getMessage(), e);
+            throw DatabaseExceptionMapper.translate("BlockDAO.findAll", e);
         }
     }
 
-    /** The whole chain in order, read inside the caller's transaction. */
     public List<Block> findAll(Connection con) throws SQLException {
         List<Block> chain = new ArrayList<>();
         try (PreparedStatement ps = con.prepareStatement(SELECT + " ORDER BY block_index");
@@ -127,7 +117,6 @@ public class BlockDAO implements GenericDAO<Block, Integer> {
         return chain;
     }
 
-    /** Every block that mentions this product = its complete history. */
     public List<Block> findByProduct(String productId) throws DatabaseException {
         List<Block> list = new ArrayList<>();
         try (Connection con = db.getConnection();
@@ -139,12 +128,11 @@ public class BlockDAO implements GenericDAO<Block, Integer> {
                 }
             }
         } catch (SQLException e) {
-            throw new DatabaseException("Could not load product history: " + e.getMessage(), e);
+            throw DatabaseExceptionMapper.translate("BlockDAO.findByProduct", e);
         }
         return list;
     }
 
-    /** Faster than the default count(): the database counts, no rows are loaded. */
     @Override
     public int count() throws DatabaseException {
         try (Connection con = db.getConnection();
@@ -153,7 +141,7 @@ public class BlockDAO implements GenericDAO<Block, Integer> {
             rs.next();
             return rs.getInt(1);
         } catch (SQLException e) {
-            throw new DatabaseException("Could not count blocks: " + e.getMessage(), e);
+            throw DatabaseExceptionMapper.translate("BlockDAO.count", e);
         }
     }
 
@@ -166,17 +154,16 @@ public class BlockDAO implements GenericDAO<Block, Integer> {
                 getNullableInt(rs, "to_id"),
                 rs.getString("to_party"),
                 rs.getString("location"),
-                rs.getString("remarks"));
+                rs.getString("remarks"),
+                rs.getString("signer_public_key"),
+                rs.getString("signature"));
         return new Block(rs.getInt("block_index"), rs.getLong("timestamp_ms"), rs.getString("previous_hash"),
                 rs.getInt("difficulty"), tx, rs.getLong("nonce"), rs.getString("hash"));
     }
 
     private static void setNullableInt(PreparedStatement ps, int index, Integer value) throws SQLException {
-        if (value == null) {
-            ps.setNull(index, Types.INTEGER);
-        } else {
-            ps.setInt(index, value);
-        }
+        if (value == null) ps.setNull(index, Types.INTEGER);
+        else ps.setInt(index, value);
     }
 
     private static Integer getNullableInt(ResultSet rs, String column) throws SQLException {

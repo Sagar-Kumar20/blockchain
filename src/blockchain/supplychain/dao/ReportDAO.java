@@ -2,6 +2,7 @@ package blockchain.supplychain.dao;
 
 import blockchain.supplychain.db.DBConnection;
 import blockchain.supplychain.exception.DatabaseException;
+import blockchain.supplychain.exception.DatabaseExceptionMapper;
 import blockchain.supplychain.model.DashboardStats;
 import blockchain.supplychain.model.ProductStatus;
 import java.sql.Connection;
@@ -11,7 +12,6 @@ import java.sql.SQLException;
 import java.util.EnumMap;
 import java.util.Map;
 
-/** COUNT / GROUP BY queries for the admin dashboard. */
 public class ReportDAO {
 
     private static final String COUNTS =
@@ -25,7 +25,6 @@ public class ReportDAO {
 
     public DashboardStats getStats() throws DatabaseException {
         try (Connection con = db.getConnection()) {
-            // EnumMap: a Map whose keys are enum constants - keeps enum order, very fast
             Map<ProductStatus, Integer> byStatus = new EnumMap<>(ProductStatus.class);
             for (ProductStatus s : ProductStatus.values()) {
                 byStatus.put(s, 0);
@@ -43,7 +42,7 @@ public class ReportDAO {
                         rs.getInt("products"), rs.getInt("blocks"), byStatus);
             }
         } catch (SQLException e) {
-            throw new DatabaseException("Could not load dashboard: " + e.getMessage(), e);
+            throw DatabaseExceptionMapper.translate("ReportDAO.getStats", e);
         }
     }
 }

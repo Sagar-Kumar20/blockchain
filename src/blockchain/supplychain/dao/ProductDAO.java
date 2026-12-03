@@ -2,6 +2,7 @@ package blockchain.supplychain.dao;
 
 import blockchain.supplychain.db.DBConnection;
 import blockchain.supplychain.exception.DatabaseException;
+import blockchain.supplychain.exception.DatabaseExceptionMapper;
 import blockchain.supplychain.model.Product;
 import blockchain.supplychain.model.ProductCategory;
 import blockchain.supplychain.model.ProductStatus;
@@ -18,10 +19,6 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 
-/**
- * Current state of products (products table).
- * Uses a 3-way JOIN with users to get manufacturer, owner and receiver names.
- */
 public class ProductDAO implements GenericDAO<Product, String> {
 
     private static final String SELECT =
@@ -65,21 +62,15 @@ public class ProductDAO implements GenericDAO<Product, String> {
         return query(SELECT + " ORDER BY p.created_at DESC", null);
     }
 
-    /** Products currently held by this participant. */
     public List<Product> findByOwner(int ownerId) throws DatabaseException {
         return query(SELECT + " WHERE p.current_owner_id = ? ORDER BY p.created_at DESC", ownerId);
     }
 
-    /** Products shipped TO this participant and not yet received. */
     public List<Product> findIncoming(int receiverId) throws DatabaseException {
         return query(SELECT + " WHERE p.pending_receiver_id = ? AND p.status = 'IN_TRANSIT' ORDER BY p.product_id",
                 receiverId);
     }
 
-    /**
-     * Locks the product row until the transaction ends (SELECT ... FOR UPDATE)
-     * and then reads its latest state.
-     */
     public Optional<Product> lockAndFind(Connection con, String productId) throws SQLException {
         try (PreparedStatement ps = con.prepareStatement(LOCK)) {
             ps.setString(1, productId);
@@ -101,18 +92,14 @@ public class ProductDAO implements GenericDAO<Product, String> {
                               ProductStatus status) throws SQLException {
         try (PreparedStatement ps = con.prepareStatement(UPDATE_CUSTODY)) {
             ps.setInt(1, ownerId);
-            if (pendingReceiverId == null) {
-                ps.setNull(2, Types.INTEGER);
-            } else {
-                ps.setInt(2, pendingReceiverId);
-            }
+            if (pendingReceiverId == null) ps.setNull(2, Types.INTEGER);
+            else ps.setInt(2, pendingReceiverId);
             ps.setString(3, status.name());
             ps.setString(4, productId);
             ps.executeUpdate();
         }
     }
 
-    /** Every product ID as a HashSet - very fast contains() when creating new IDs. */
     public Set<String> getAllProductIds() throws DatabaseException {
         Set<String> ids = new HashSet<>();
         try (Connection con = db.getConnection();
@@ -122,7 +109,7 @@ public class ProductDAO implements GenericDAO<Product, String> {
                 ids.add(rs.getString(1));
             }
         } catch (SQLException e) {
-            throw new DatabaseException("Could not load product IDs: " + e.getMessage(), e);
+            throw DatabaseExceptionMapper.translate("ProductDAO.getAllProductIds", e);
         }
         return ids;
     }
@@ -140,7 +127,7 @@ public class ProductDAO implements GenericDAO<Product, String> {
                 }
             }
         } catch (SQLException e) {
-            throw new DatabaseException("Could not load products: " + e.getMessage(), e);
+            throw DatabaseExceptionMapper.translate("ProductDAO.query", e);
         }
         return list;
     }

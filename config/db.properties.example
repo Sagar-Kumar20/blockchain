@@ -1,0 +1,4 @@
+db.url=jdbc:mysql://localhost:3306/supply_chain_db?useSSL=true&requireSSL=false&allowPublicKeyRetrieval=true
+db.user=scmuser
+db.password=CHANGE_ME_STRONG_DB_PASSWORD
+chaintrack.key.secret=CHANGE_ME_AT_LEAST_32_CHARS_KEY_SECRET

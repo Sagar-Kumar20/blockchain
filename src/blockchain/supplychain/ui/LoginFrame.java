@@ -10,6 +10,7 @@ import blockchain.supplychain.util.MessageUtil;
 import java.awt.Font;
 import java.awt.event.ActionEvent;
 import java.awt.event.ActionListener;
+import java.util.Arrays;
 import javax.swing.JButton;
 import javax.swing.JComboBox;
 import javax.swing.JFrame;
@@ -18,10 +19,9 @@ import javax.swing.JPanel;
 import javax.swing.JPasswordField;
 import javax.swing.JTextField;
 
-/** Login for the admin and all participants, plus public product verification. */
 public class LoginFrame extends BaseFrame implements ActionListener {
 
-    private final JComboBox<Role> role = new JComboBox<>(Role.values());   // generic Swing component
+    private final JComboBox<Role> role = new JComboBox<>(Role.values());
     private final JTextField username = new JTextField();
     private final JPasswordField password = new JPasswordField();
     private final JButton login, exit, register, verify;
@@ -53,7 +53,7 @@ public class LoginFrame extends BaseFrame implements ActionListener {
         exit = UITheme.greyButton("Exit");
         exit.setBounds(287, 180, 128, 38);
         card.add(exit);
-        JLabel hint = addLabel(card, "Default admin:  admin / admin123  (Login As: Admin)", 30, 232, 400, 22);
+        JLabel hint = addLabel(card, "Use credentials provisioned by your network administrator.", 30, 232, 400, 22);
         hint.setFont(UITheme.font(Font.ITALIC, 12));
         hint.setForeground(UITheme.MUTED);
 
@@ -66,7 +66,7 @@ public class LoginFrame extends BaseFrame implements ActionListener {
         for (JButton b : new JButton[] {login, exit, register, verify}) {
             b.addActionListener(this);
         }
-        getRootPane().setDefaultButton(login);       // Enter key = Login
+        getRootPane().setDefaultButton(login);
     }
 
     @Override
@@ -86,7 +86,9 @@ public class LoginFrame extends BaseFrame implements ActionListener {
 
     private void doLogin() {
         String user = username.getText().trim();
-        String pass = new String(password.getPassword());
+        char[] passChars = password.getPassword();
+        String pass = new String(passChars);
+        Arrays.fill(passChars, '\0');
         Role selected = (Role) role.getSelectedItem();
         if (user.isEmpty() || pass.isEmpty()) {
             MessageUtil.error(this, "Please enter your username and password.");
@@ -96,7 +98,6 @@ public class LoginFrame extends BaseFrame implements ActionListener {
         login.setText("Checking...");
         BackgroundTask.run(this, () -> new UserDAO().authenticate(user, pass, selected), (Person person) -> {
             dispose();
-            // Same variable type (Person), different real object -> different dashboard
             if (person instanceof Admin) {
                 new AdminDashboard((Admin) person).setVisible(true);
             } else {

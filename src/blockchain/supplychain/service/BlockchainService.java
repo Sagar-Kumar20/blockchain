@@ -7,10 +7,11 @@ import blockchain.supplychain.blockchain.ValidationReport;
 import blockchain.supplychain.dao.BlockDAO;
 import blockchain.supplychain.dao.ParticipantDAO;
 import blockchain.supplychain.dao.ProductDAO;
+import blockchain.supplychain.dao.UserDAO;
 import blockchain.supplychain.db.DBConnection;
 import blockchain.supplychain.exception.ChainTamperedException;
 import blockchain.supplychain.exception.DatabaseException;
-import blockchain.supplychain.exception.InvalidStateTransitionException;
+import blockchain.supplychain.exception.DatabaseExceptionMapper;
 import blockchain.supplychain.exception.ProductNotFoundException;
 import blockchain.supplychain.exception.SupplyChainException;
 import blockchain.supplychain.exception.UnauthorizedActionException;
@@ -20,77 +21,58 @@ import blockchain.supplychain.model.ProductStatus;
 import blockchain.supplychain.model.SupplyChainTransaction;
 import blockchain.supplychain.model.TransactionType;
 import blockchain.supplychain.participant.Participant;
+import blockchain.supplychain.util.AppLogger;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
-/**
- * The heart of the system: every supply-chain event becomes a mined block.
- *
- * SAFETY - three layers:
- *   1. PRODUCT LOCK (Java)  synchronized (ProductLockManager.lockFor(id))
- *        two users can not change the same product at the same time
- *   2. CHAIN LOCK  (Java)   synchronized (CHAIN_LOCK)
- *        only one block is mined and added at a time, so the chain never forks
- *   3. DATABASE TRANSACTION  FOR UPDATE row locks + commit / rollback
- *        product update and new block are saved together, or not at all
- *
- * Locks are ALWAYS taken in the same order (product first, then chain),
- * which makes a deadlock impossible.
- */
 public class BlockchainService {
 
+    private static final AppLogger LOG = AppLogger.getLogger(BlockchainService.class);
     private static final Object CHAIN_LOCK = new Object();
-
-    /** IDs handed out but maybe not saved yet (thread-safe Set). */
     private static final Set<String> RESERVED_IDS = Collections.synchronizedSet(new HashSet<>());
 
     private final BlockDAO blockDAO = new BlockDAO();
     private final ProductDAO productDAO = new ProductDAO();
     private final ParticipantDAO participantDAO = new ParticipantDAO();
+    private final UserDAO userDAO = new UserDAO();
 
-    // ================================================================ genesis
-
-    /** Creates block #0 the first time the program runs on a new database. */
     public Block ensureGenesis() throws SupplyChainException {
         synchronized (CHAIN_LOCK) {
-            return inTransaction(con -> {
+            return inTransaction("ensureGenesis", con -> {
                 BlockDAO.ChainTip tip = blockDAO.lockTip(con);
                 if (tip.lastIndex >= 0) {
-                    return null;                                  // already exists
+                    return null;
                 }
                 SupplyChainTransaction genesis = new SupplyChainTransaction(null, TransactionType.GENESIS,
                         null, "SYSTEM", null, "NETWORK", "Origin", "Genesis block of the supply-chain ledger");
                 Block block = ParallelMiner.mine(0, System.currentTimeMillis(), Block.GENESIS_PREVIOUS_HASH, genesis);
                 blockDAO.insert(con, block);
                 blockDAO.updateTip(con, 0, block.getHash());
+                LOG.info("blockchain.genesis.mined", "Genesis block created", Map.of("hash", block.getHash()));
                 return block;
             });
         }
     }
 
-    // ================================================================ register product
-
     public Block registerProduct(Participant manufacturer, String name, ProductCategory category,
                                  String batchNo, String location, String remarks) throws SupplyChainException {
-        requireActive(manufacturer);
-        if (!manufacturer.canCreateProducts()) {                  // polymorphism decides
-            throw new UnauthorizedActionException("Only a Manufacturer can register new products. You are a "
-                    + manufacturer.getRole() + ".");
-        }
+        SupplyChainStateMachine.validateCreate(manufacturer);
         String productId = ProductIdGenerator.next(RESERVED_IDS);
         try {
             synchronized (CHAIN_LOCK) {
-                return inTransaction(con -> {
+                return inTransaction("registerProduct", con -> {
                     productDAO.insert(con, productId, name, category, batchNo, manufacturer.getUserId(),
                             manufacturer.getHeldStatus());
-                    return appendBlock(con, new SupplyChainTransaction(productId, TransactionType.CREATED,
+                    SupplyChainTransaction raw = new SupplyChainTransaction(productId, TransactionType.CREATED,
                             manufacturer.getUserId(), manufacturer.getCompany(),
                             manufacturer.getUserId(), manufacturer.getCompany(), location,
-                            joinRemarks("Batch " + batchNo + " | " + name, remarks)));
+                            joinRemarks("Batch " + batchNo + " | " + name, remarks));
+                    return appendSignedBlock(con, manufacturer.getUserId(), raw);
                 });
             }
         } finally {
@@ -98,105 +80,60 @@ public class BlockchainService {
         }
     }
 
-    // ================================================================ ship
-
     public Block shipProduct(Participant sender, String productId, int receiverId, String location, String remarks)
             throws SupplyChainException {
-        requireActive(sender);
-        if (!sender.canShip()) {
-            throw new UnauthorizedActionException("A " + sender.getRole()
-                    + " cannot ship products further. Retailers sell to consumers instead.");
-        }
         synchronized (ProductLockManager.lockFor(productId)) {
             synchronized (CHAIN_LOCK) {
-                return inTransaction(con -> {
+                return inTransaction("shipProduct", con -> {
                     Product p = lockProduct(con, productId);
-                    if (p.getCurrentOwnerId() != sender.getUserId()) {
-                        throw new UnauthorizedActionException("You do not hold product " + productId
-                                + ". It is currently with " + p.getCurrentOwnerName() + ".");
-                    }
-                    if (p.getStatus() == ProductStatus.IN_TRANSIT) {
-                        throw new InvalidStateTransitionException("Product " + productId
-                                + " is already in transit to " + p.getPendingReceiverName() + ".");
-                    }
-                    if (p.getStatus() == ProductStatus.SOLD) {
-                        throw new InvalidStateTransitionException("Product " + productId + " has already been sold.");
-                    }
                     Participant receiver = participantDAO.findById(con, receiverId)
                             .orElseThrow(() -> new UnauthorizedActionException("Receiver not found."));
-                    if (!receiver.isActive()) {
-                        throw new UnauthorizedActionException(receiver.getCompany() + " is not an active participant.");
-                    }
-                    if (receiver.getRole() != sender.getAllowedReceiverRole()) {
-                        throw new UnauthorizedActionException("A " + sender.getRole() + " can only ship to a "
-                                + sender.getAllowedReceiverRole() + ", not to a " + receiver.getRole() + ".");
-                    }
+                    SupplyChainStateMachine.validateShip(sender, p, receiver);
                     productDAO.updateCustody(con, productId, sender.getUserId(), receiver.getUserId(),
                             ProductStatus.IN_TRANSIT);
-                    return appendBlock(con, new SupplyChainTransaction(productId, TransactionType.SHIPPED,
+                    SupplyChainTransaction raw = new SupplyChainTransaction(productId, TransactionType.SHIPPED,
                             sender.getUserId(), sender.getCompany(), receiver.getUserId(), receiver.getCompany(),
-                            location, remarks));
+                            location, remarks);
+                    return appendSignedBlock(con, sender.getUserId(), raw);
                 });
             }
         }
     }
-
-    // ================================================================ receive
 
     public Block receiveProduct(Participant receiver, String productId, String location, String remarks)
             throws SupplyChainException {
-        requireActive(receiver);
         synchronized (ProductLockManager.lockFor(productId)) {
             synchronized (CHAIN_LOCK) {
-                return inTransaction(con -> {
+                return inTransaction("receiveProduct", con -> {
                     Product p = lockProduct(con, productId);
-                    if (p.getStatus() != ProductStatus.IN_TRANSIT) {
-                        throw new InvalidStateTransitionException("Product " + productId + " is not in transit.");
-                    }
-                    if (p.getPendingReceiverId() == null || p.getPendingReceiverId() != receiver.getUserId()) {
-                        throw new UnauthorizedActionException("Product " + productId
-                                + " was not shipped to you. It is addressed to " + p.getPendingReceiverName() + ".");
-                    }
+                    SupplyChainStateMachine.validateReceive(receiver, p);
                     productDAO.updateCustody(con, productId, receiver.getUserId(), null, receiver.getHeldStatus());
-                    return appendBlock(con, new SupplyChainTransaction(productId, TransactionType.RECEIVED,
+                    SupplyChainTransaction raw = new SupplyChainTransaction(productId, TransactionType.RECEIVED,
                             p.getCurrentOwnerId(), p.getCurrentOwnerName(), receiver.getUserId(), receiver.getCompany(),
-                            location, remarks));
+                            location, remarks);
+                    return appendSignedBlock(con, receiver.getUserId(), raw);
                 });
             }
         }
     }
-
-    // ================================================================ sell
 
     public Block sellProduct(Participant retailer, String productId, String customerName, String location,
                              String remarks) throws SupplyChainException {
-        requireActive(retailer);
-        if (!retailer.canSellToConsumer()) {                      // polymorphism decides
-            throw new UnauthorizedActionException("Only a Retailer can sell products to consumers.");
-        }
         synchronized (ProductLockManager.lockFor(productId)) {
             synchronized (CHAIN_LOCK) {
-                return inTransaction(con -> {
+                return inTransaction("sellProduct", con -> {
                     Product p = lockProduct(con, productId);
-                    if (p.getCurrentOwnerId() != retailer.getUserId()) {
-                        throw new UnauthorizedActionException("You do not hold product " + productId + ".");
-                    }
-                    if (p.getStatus() != ProductStatus.AT_RETAILER) {
-                        throw new InvalidStateTransitionException("Product " + productId + " is " + p.getStatus()
-                                + " and cannot be sold.");
-                    }
+                    SupplyChainStateMachine.validateSell(retailer, p);
                     productDAO.updateCustody(con, productId, retailer.getUserId(), null, ProductStatus.SOLD);
-                    return appendBlock(con, new SupplyChainTransaction(productId, TransactionType.SOLD,
+                    SupplyChainTransaction raw = new SupplyChainTransaction(productId, TransactionType.SOLD,
                             retailer.getUserId(), retailer.getCompany(), null, "Consumer: " + customerName,
-                            location, remarks));
+                            location, remarks);
+                    return appendSignedBlock(con, retailer.getUserId(), raw);
                 });
             }
         }
     }
 
-    // ================================================================ validation
-
-    /** Loads the whole chain and checks it with several threads. */
     public ValidationReport validateChain() throws DatabaseException {
         return ChainValidator.validate(blockDAO.findAll());
     }
@@ -207,25 +144,26 @@ public class BlockchainService {
         return new ProductVerification(product, history, validateChain());
     }
 
-    // ================================================================ helpers
-
-    /**
-     * Adds one block to the chain. Must be called while holding CHAIN_LOCK and
-     * inside a transaction. The chain is validated first - nobody may build on
-     * top of a tampered ledger.
-     */
-    private Block appendBlock(Connection con, SupplyChainTransaction tx) throws SupplyChainException, SQLException {
+    private Block appendSignedBlock(Connection con, int signerUserId, SupplyChainTransaction rawTx)
+            throws SupplyChainException, SQLException {
         BlockDAO.ChainTip tip = blockDAO.lockTip(con);
         if (tip.lastIndex < 0) {
             throw new DatabaseException("The blockchain has no genesis block. Restart the application.");
         }
         ValidationReport report = ChainValidator.validate(blockDAO.findAll(con));
         if (!report.isValid()) {
+            LOG.error("blockchain.integrity.failed", "Refused block append due to invalid ledger",
+                    Map.of("firstInvalidBlock", report.getFirstInvalidBlock()), null);
             throw new ChainTamperedException(report.getFirstInvalidBlock());
         }
-        Block block = ParallelMiner.mine(tip.lastIndex + 1, System.currentTimeMillis(), tip.lastHash, tx);
+        UserDAO.SigningCredentials creds = userDAO.loadOrCreateSigningCredentials(con, signerUserId);
+        SupplyChainTransaction signedTx = rawTx.signedBy(creds.privateKey, creds.publicKeyBase64);
+        Block block = ParallelMiner.mine(tip.lastIndex + 1, System.currentTimeMillis(), tip.lastHash, signedTx);
         blockDAO.insert(con, block);
         blockDAO.updateTip(con, block.getIndex(), block.getHash());
+        LOG.info("blockchain.block.appended", "Signed block mined and persisted",
+                Map.of("blockIndex", block.getIndex(), "txnType", signedTx.getType().name(),
+                        "productId", String.valueOf(signedTx.getProductId())));
         return block;
     }
 
@@ -233,21 +171,11 @@ public class BlockchainService {
         return productDAO.lockAndFind(con, productId).orElseThrow(() -> new ProductNotFoundException(productId));
     }
 
-    private static void requireActive(Participant p) throws UnauthorizedActionException {
-        if (!p.isActive()) {
-            throw new UnauthorizedActionException("Your account is " + p.getStatus() + ".");
-        }
-    }
-
     private static String joinRemarks(String base, String extra) {
         return extra == null || extra.isEmpty() ? base : base + " | " + extra;
     }
 
-    /**
-     * Runs the work inside a database transaction (GENERIC METHOD, <T> = result type).
-     * commit() if everything worked, rollback() if anything failed.
-     */
-    private <T> T inTransaction(TransactionWork<T> work) throws SupplyChainException {
+    private <T> T inTransaction(String operation, TransactionWork<T> work) throws SupplyChainException {
         Connection con = null;
         try {
             con = DBConnection.getInstance().getConnection();
@@ -257,7 +185,7 @@ public class BlockchainService {
             return result;
         } catch (SQLException e) {
             DBConnection.rollbackQuietly(con);
-            throw new DatabaseException("Transaction failed and was cancelled: " + e.getMessage(), e);
+            throw DatabaseExceptionMapper.translate("BlockchainService." + operation, e);
         } catch (SupplyChainException e) {
             DBConnection.rollbackQuietly(con);
             throw e;

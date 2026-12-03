@@ -1,0 +1,6 @@
+blockchain\supplychain\service\ProductStateTransitionTest.class
+blockchain\supplychain\util\SecurityAndErrorHandlingTest.class
+blockchain\supplychain\blockchain\BlockHashingTest.class
+blockchain\supplychain\blockchain\ChainValidatorTest.class
+blockchain\supplychain\service\ConcurrentTransactionTest.class
+blockchain\supplychain\blockchain\ParallelMinerTest.class

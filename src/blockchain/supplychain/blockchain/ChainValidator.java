@@ -11,31 +11,25 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 
-/**
- * Checks that nobody has tampered with the chain.
- *
- * For every block it checks 4 rules:
- *   1. index is correct (0, 1, 2 ...)
- *   2. stored hash == recalculated hash        (data not changed)
- *   3. hash starts with the required zeros     (proof-of-work)
- *   4. previousHash == hash of the block before (chain not broken)
- *
- * MULTITHREADING: the list is split into chunks and each chunk is checked by a
- * different thread (ExecutorService + Callable + Future). The blocks are only
- * READ, never changed, so the threads can share the list safely.
- */
 public final class ChainValidator {
 
-    private static final int THREADS = Math.max(2, Math.min(4, Runtime.getRuntime().availableProcessors()));
+    private static final int DEFAULT_THREADS = Math.max(2, Math.min(4, Runtime.getRuntime().availableProcessors()));
 
     private ChainValidator() {
     }
 
     public static ValidationReport validate(List<Block> chain) {
+        return validate(chain, DEFAULT_THREADS);
+    }
+
+    public static ValidationReport validate(List<Block> chain, int requestedThreads) {
         long t0 = System.currentTimeMillis();
         int n = chain.size();
-        int threads = Math.max(1, Math.min(THREADS, n));
-        int chunk = (n + threads - 1) / Math.max(1, threads);
+        if (n == 0) {
+            return new ValidationReport(0, Map.of(), System.currentTimeMillis() - t0, 1);
+        }
+        int threads = Math.max(1, Math.min(requestedThreads, n));
+        int chunk = (n + threads - 1) / threads;
 
         List<Callable<Map<Integer, String>>> tasks = new ArrayList<>();
         for (int start = 0; start < n; start += chunk) {
@@ -52,7 +46,7 @@ public final class ChainValidator {
         });
         try {
             for (Future<Map<Integer, String>> f : pool.invokeAll(tasks)) {
-                problems.putAll(f.get());          // merge the results of every thread
+                problems.putAll(f.get());
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -85,8 +79,15 @@ public final class ChainValidator {
                         || b.getTransaction().getType() != TransactionType.GENESIS) {
                     reasons.add("genesis block is not valid");
                 }
-            } else if (!b.getPreviousHash().equals(chain.get(i - 1).getHash())) {
-                reasons.add("CHAIN BROKEN - previous hash does not match block #" + (i - 1));
+            } else {
+                if (!b.getPreviousHash().equals(chain.get(i - 1).getHash())) {
+                    reasons.add("CHAIN BROKEN - previous hash does not match block #" + (i - 1));
+                }
+                if (!b.getTransaction().hasSignature()) {
+                    reasons.add("MISSING SIGNATURE - supply-chain transaction is not digitally signed");
+                } else if (!b.getTransaction().isSignatureValid()) {
+                    reasons.add("INVALID SIGNATURE - ECDSA signature verification failed");
+                }
             }
             if (!reasons.isEmpty()) {
                 problems.put(b.getIndex(), String.join("; ", reasons));

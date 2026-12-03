@@ -3,10 +3,12 @@ package blockchain.supplychain.util;
 import blockchain.supplychain.exception.DatabaseException;
 import blockchain.supplychain.exception.SupplyChainException;
 import java.awt.Component;
+import java.util.Map;
 import javax.swing.JOptionPane;
 
-/** Pop-up messages, so errors are visible to the user (not only in the console). */
 public final class MessageUtil {
+
+    private static final AppLogger LOG = AppLogger.getLogger(MessageUtil.class);
 
     private MessageUtil() {
     }
@@ -20,11 +22,11 @@ public final class MessageUtil {
     }
 
     public static void error(Component parent, Throwable error) {
-        // Expected business errors only need the pop-up; unexpected ones are also printed.
+        String msg = error.getMessage() != null ? error.getMessage() : error.toString();
         if (!(error instanceof SupplyChainException) || error instanceof DatabaseException) {
-            error.printStackTrace();
+            LOG.error("ui.error.displayed", msg, Map.of("exceptionType", error.getClass().getSimpleName()), error);
         }
-        error(parent, error.getMessage() != null ? error.getMessage() : error.toString());
+        error(parent, msg);
     }
 
     public static boolean confirm(Component parent, String message) {

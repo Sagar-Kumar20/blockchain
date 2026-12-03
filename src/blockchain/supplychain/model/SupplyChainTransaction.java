@@ -1,22 +1,29 @@
 package blockchain.supplychain.model;
 
-/**
- * The data stored INSIDE a block: one supply-chain event.
- * IMMUTABLE (all fields final, no setters) - once recorded, it never changes.
- */
+import blockchain.supplychain.util.SignatureUtil;
+import java.security.PrivateKey;
+
 public final class SupplyChainTransaction {
 
-    private final String productId;          // null for the genesis block
+    private final String productId;
     private final TransactionType type;
-    private final Integer fromId;            // null when not a registered participant
+    private final Integer fromId;
     private final String fromParty;
     private final Integer toId;
     private final String toParty;
     private final String location;
     private final String remarks;
+    private final String signerPublicKey;
+    private final String signature;
 
     public SupplyChainTransaction(String productId, TransactionType type, Integer fromId, String fromParty,
                                   Integer toId, String toParty, String location, String remarks) {
+        this(productId, type, fromId, fromParty, toId, toParty, location, remarks, null, null);
+    }
+
+    public SupplyChainTransaction(String productId, TransactionType type, Integer fromId, String fromParty,
+                                  Integer toId, String toParty, String location, String remarks,
+                                  String signerPublicKey, String signature) {
         this.productId = productId;
         this.type = type;
         this.fromId = fromId;
@@ -25,24 +32,46 @@ public final class SupplyChainTransaction {
         this.toParty = toParty;
         this.location = location;
         this.remarks = remarks;
+        this.signerPublicKey = signerPublicKey;
+        this.signature = signature;
     }
 
-    public String getProductId()     { return productId; }
-    public TransactionType getType() { return type; }
-    public Integer getFromId()       { return fromId; }
-    public String getFromParty()     { return fromParty; }
-    public Integer getToId()         { return toId; }
-    public String getToParty()       { return toParty; }
-    public String getLocation()      { return location; }
-    public String getRemarks()       { return remarks; }
+    public SupplyChainTransaction signedBy(PrivateKey privateKey, String publicKeyBase64) {
+        String sig = SignatureUtil.sign(toSignableData(), privateKey);
+        return new SupplyChainTransaction(productId, type, fromId, fromParty, toId, toParty,
+                location, remarks, publicKeyBase64, sig);
+    }
 
-    /**
-     * One fixed text form of all the data. This exact text goes into the
-     * block's SHA-256 hash, so changing ANY field changes the hash.
-     */
-    public String toHashData() {
+    public String getProductId()       { return productId; }
+    public TransactionType getType()   { return type; }
+    public Integer getFromId()         { return fromId; }
+    public String getFromParty()       { return fromParty; }
+    public Integer getToId()           { return toId; }
+    public String getToParty()         { return toParty; }
+    public String getLocation()        { return location; }
+    public String getRemarks()         { return remarks; }
+    public String getSignerPublicKey() { return signerPublicKey; }
+    public String getSignature()       { return signature; }
+
+    public boolean hasSignature() {
+        return signature != null && !signature.isBlank()
+                && signerPublicKey != null && !signerPublicKey.isBlank();
+    }
+
+    public boolean isSignatureValid() {
+        return SignatureUtil.verify(toSignableData(), signature, signerPublicKey);
+    }
+
+    public String toSignableData() {
         return s(productId) + "|" + type.name() + "|" + s(fromId) + "|" + s(fromParty) + "|"
                 + s(toId) + "|" + s(toParty) + "|" + s(location) + "|" + s(remarks);
+    }
+
+    public String toHashData() {
+        if (!hasSignature()) {
+            return toSignableData();
+        }
+        return toSignableData() + "|" + signerPublicKey + "|" + signature;
     }
 
     private static String s(Object o) {

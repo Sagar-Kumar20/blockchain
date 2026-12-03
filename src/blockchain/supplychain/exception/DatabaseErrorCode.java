@@ -1,0 +1,12 @@
+package blockchain.supplychain.exception;
+
+public enum DatabaseErrorCode {
+    CONFIGURATION_ERROR,
+    CONNECTION_FAILED,
+    DUPLICATE_ENTRY,
+    CONSTRAINT_VIOLATION,
+    DEADLOCK_OR_LOCK_TIMEOUT,
+    SCHEMA_MISMATCH,
+    TRANSACTION_FAILED,
+    QUERY_FAILED
+}

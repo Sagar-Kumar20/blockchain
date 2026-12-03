@@ -1,64 +1,65 @@
 package blockchain.supplychain.db;
 
+import blockchain.supplychain.config.AppConfig;
+import blockchain.supplychain.exception.DatabaseErrorCode;
 import blockchain.supplychain.exception.DatabaseException;
-import java.io.IOException;
-import java.io.InputStream;
+import blockchain.supplychain.exception.DatabaseExceptionMapper;
+import blockchain.supplychain.util.AppLogger;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
-import java.util.Properties;
+import java.util.Map;
 
-/**
- * Hands out JDBC connections.
- *
- * SINGLETON: private constructor + static getInstance(), so only ONE object
- * exists. Settings are read from db.properties once.
- * getInstance() is SYNCHRONIZED so two threads can never create two objects.
- */
 public final class DBConnection {
 
-    private static final String DEFAULT_URL =
-            "jdbc:mysql://localhost:3306/supply_chain_db?useSSL=false&allowPublicKeyRetrieval=true";
-
-    private static DBConnection instance;
+    private static final AppLogger LOG = AppLogger.getLogger(DBConnection.class);
+    private static volatile DBConnection instance;
 
     private final String url;
     private final String user;
     private final String password;
 
     private DBConnection() {
-        Properties props = new Properties();
-        try (InputStream in = DBConnection.class.getResourceAsStream("/db.properties")) {
-            if (in != null) {
-                props.load(in);
-            }
-        } catch (IOException e) {
-            System.err.println("Could not read db.properties, using defaults: " + e.getMessage());
-        }
-        url = props.getProperty("db.url", DEFAULT_URL);
-        user = props.getProperty("db.user", "scmuser");
-        password = props.getProperty("db.password", "scm123");
+        this.url = AppConfig.getDbUrl();
+        this.user = AppConfig.getDbUser();
+        this.password = AppConfig.getDbPassword();
         try {
             Class.forName("com.mysql.cj.jdbc.Driver");
         } catch (ClassNotFoundException e) {
-            System.err.println("MySQL Connector/J jar is not on the classpath.");
+            LOG.error("db.driver.missing", "MySQL Connector/J driver not found on classpath",
+                    Map.of("driver", "com.mysql.cj.jdbc.Driver"), e);
         }
     }
 
-    public static synchronized DBConnection getInstance() {
+    public static DBConnection getInstance() {
         if (instance == null) {
-            instance = new DBConnection();
+            synchronized (DBConnection.class) {
+                if (instance == null) {
+                    instance = new DBConnection();
+                }
+            }
         }
         return instance;
     }
 
-    /** Opens a new connection. Always close it (use try-with-resources). */
     public Connection getConnection() throws DatabaseException {
+        if (user == null || user.isBlank() || password == null || password.isBlank()) {
+            LOG.error("db.config.missing", "Database credentials are not configured",
+                    Map.of("url", url, "expectedEnv", "CHAINTRACK_DB_USER, CHAINTRACK_DB_PASSWORD"), null);
+            throw new DatabaseException(
+                    DatabaseErrorCode.CONFIGURATION_ERROR,
+                    "DBConnection.getConnection",
+                    null,
+                    0,
+                    "Database credentials are missing. Set CHAINTRACK_DB_USER and CHAINTRACK_DB_PASSWORD "
+                            + "environment variables or configure config/db.properties.",
+                    null
+            );
+        }
         try {
             return DriverManager.getConnection(url, user, password);
         } catch (SQLException e) {
-            throw new DatabaseException("Could not connect to the database.\n"
-                    + "Check that MySQL is running and db.properties is correct.\n\n" + e.getMessage(), e);
+            throw DatabaseExceptionMapper.translate("DBConnection.getConnection", e);
         }
     }
 
@@ -66,8 +67,9 @@ public final class DBConnection {
         if (con != null) {
             try {
                 con.rollback();
-            } catch (SQLException ignored) {
-                // nothing more we can do
+            } catch (SQLException e) {
+                LOG.warn("db.rollback.failed", "Rollback failed during cleanup",
+                        Map.of("sqlState", String.valueOf(e.getSQLState())));
             }
         }
     }
@@ -76,8 +78,9 @@ public final class DBConnection {
         if (con != null) {
             try {
                 con.close();
-            } catch (SQLException ignored) {
-                // nothing more we can do
+            } catch (SQLException e) {
+                LOG.warn("db.close.failed", "Connection close failed during cleanup",
+                        Map.of("sqlState", String.valueOf(e.getSQLState())));
             }
         }
     }
